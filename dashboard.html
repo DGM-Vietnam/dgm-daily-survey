@@ -2,6 +2,24 @@
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
+<script>
+/* v4.6 BẢO MẬT — đăng nhập kiểm tra trên server; tự gắn "vé" (token) vào mọi lệnh gọi Apps Script.
+   Vé lưu trong tab trình duyệt này (đóng tab là mất), hạn 12 giờ. */
+(function(){
+  var K='dgm_dash';
+  function sess(){ try{ return JSON.parse(sessionStorage.getItem(K)||'null'); }catch(e){ return null; } }
+  function isGas(u){ return typeof u==='string' && u.indexOf('script.google.com/macros/')>=0; }
+  function addTk(u){ var o=sess(); if(!o||!o.tk||!isGas(u)||/[?&]tk=/.test(u)) return u; return u+(u.indexOf('?')>=0?'&':'?')+'tk='+encodeURIComponent(o.tk); }
+  window.dgmDash={
+    get:sess,
+    set:function(o){ try{ sessionStorage.setItem(K,JSON.stringify(o)); }catch(e){} },
+    clear:function(){ try{ sessionStorage.removeItem(K); sessionStorage.removeItem('dgm_auth'); }catch(e){} },
+    valid:function(){ var o=sess(); return !!(o && o.tk && o.role && (!o.exp || Date.now() < o.exp)); }
+  };
+  var of=window.fetch;
+  if(of){ window.fetch=function(input,init){ try{ if(typeof input==='string') input=addTk(input); }catch(e){} return of.call(window,input,init); }; }
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DGM Survey Dashboard</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -268,14 +286,21 @@ tr:hover td{background:rgba(255,255,255,.025);}
   <div class="login-box">
     <div class="login-logo">
       <div class="badge">DGM</div>
-      <div class="brand"><strong>Denis G.M. Company</strong>Sales Survey Dashboard v4</div>
+      <div class="brand"><strong>Denis G.M. Company</strong>Sales Survey Dashboard v4.6</div>
     </div>
     <div class="login-title">Đăng nhập</div>
-    <div class="login-sub">Nhập thông tin để xem dashboard</div>
-    <label>Email (Manager / Trade)</label>
-    <input type="email" id="loginEmail" placeholder="email@denis.com hoặc để trống">
-    <label>Mật khẩu</label>
+    <div class="login-sub">Nhân viên: chọn tên + PIN · Manager / Trade: email + mật khẩu</div>
+    <label>Nhân viên</label>
+    <select id="loginStaff" onchange="_loginModeSync()" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--white);padding:12px 14px;font-size:15px;font-family:var(--sans);border-radius:3px;outline:none;">
+      <option value="">— Manager / Trade: để trống, nhập email —</option>
+    </select>
+    <div id="emailWrap">
+      <label>Email (Manager / Trade)</label>
+      <input type="email" id="loginEmail" placeholder="email@denis.com">
+    </div>
+    <label id="pwLabel">Mật khẩu</label>
     <input type="password" id="pwInput" placeholder="••••" onkeydown="if(event.key==='Enter')doLogin()">
+    <div style="font-size:11px;color:var(--gray2);margin-top:10px;line-height:1.5">Nhân viên: tối đa 1 điện thoại + 1 máy tính. Đổi máy: báo quản lý gỡ thiết bị cũ.</div>
     <button class="login-btn" onclick="doLogin()">Xem Dashboard →</button>
     <div class="login-err" id="loginErr"></div>
   </div>
@@ -769,12 +794,9 @@ tr:hover td{background:rgba(255,255,255,.025);}
 // ══════════════════════════════════════════════════════════
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzYpHeVVTpLGXwzp0T6CRkjakkucSD3i27hkXMD5Af3mv7V5dsmG1Hyrng8aSx5NoH5vw/exec';
 
-// 3-role auth (ĐỢT 2: thêm 'trade' — view 100% giống manager, chỉ khác credential)
-const AUTH = {
-  manager: { email: 'quy.bui@denis.com', pass: '2026',       role: 'manager', label: '👑 Manager' },
-  trade:   { email: 'trade@denis.com',   pass: 'Trade@2026', role: 'trade',   label: '🎯 Trade Marketing' },
-  sales:   { email: '',                  pass: 'Sales@2026',  role: 'sales',   label: '📊 Sales Team' }
-};
+// v4.6 BẢO MẬT: KHÔNG còn email / mật khẩu trong code. Mật khẩu kiểm tra trên server
+// (Apps Script → Security.gs), đặt bằng menu 🔒 Bảo mật trong Google Sheet.
+const ROLE_LABEL = { manager: '👑 Manager', trade: '🎯 Trade Marketing', sales: '📊 Sales Team' };
 // Helper: role nào được xem full view (manager-level)
 function isFullView(role){ return role === 'manager' || role === 'trade'; }
 
@@ -787,25 +809,60 @@ let STAT_PERIOD='today', DIST_PERIOD='today';
 // ══════════════════════════════════════════════════════════
 // LOGIN / LOGOUT
 // ══════════════════════════════════════════════════════════
+let _dashLoginBusy = false;
+// v4.6: mã thiết bị của trình duyệt này (để giới hạn 1 điện thoại + 1 máy tính / người)
+function _dashDeviceId(){
+  var id = '';
+  try { id = localStorage.getItem('dgm_dash_device') || ''; } catch(e){}
+  if (!id) { id = 'DD-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2,10).toUpperCase(); try { localStorage.setItem('dgm_dash_device', id); } catch(e){} }
+  return id;
+}
+function _dashDeviceType(){ return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? 'mobile' : 'desktop'; }
+function _dashDeviceInfo(){
+  try { var ua = navigator.userAgent || '', m = ua.match(/\(([^)]+)\)/);
+    return ((m ? m[1].split(';').slice(0,3).join(';').trim() : 'Unknown') + ' | ' + screen.width + 'x' + screen.height).slice(0,120);
+  } catch(e){ return 'Unknown'; }
+}
+function _loginModeSync(){
+  var staff = !!document.getElementById('loginStaff').value;
+  document.getElementById('emailWrap').style.display = staff ? 'none' : '';
+  document.getElementById('pwLabel').textContent = staff ? 'Mã PIN' : 'Mật khẩu';
+  document.getElementById('pwInput').setAttribute('inputmode', staff ? 'numeric' : 'text');
+}
+function _loadLoginStaff(){
+  fetch(SCRIPT_URL + '?action=getTeam&_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(res){
+    if (!res || !res.ok || !res.team) return;
+    var sel = document.getElementById('loginStaff'); if (!sel) return;
+    res.team.slice().sort(function(a,b){ return String(a.name).localeCompare(String(b.name),'vi'); }).forEach(function(m){
+      var o = document.createElement('option'); o.value = m.name; o.textContent = m.name + (m.team ? ' · ' + m.team : ''); sel.appendChild(o);
+    });
+  }).catch(function(){});
+}
+function _loginErr(msg){
+  const err = document.getElementById('loginErr');
+  err.textContent = msg; err.style.display = 'block';
+  setTimeout(()=>err.style.display='none', 4000);
+}
 function doLogin(){
+  if(_dashLoginBusy) return;
+  const staff = document.getElementById('loginStaff').value;
   const email = document.getElementById('loginEmail').value.trim().toLowerCase();
   const pass  = document.getElementById('pwInput').value;
-  const err   = document.getElementById('loginErr');
-
-  let role = null;
-  if(email === AUTH.manager.email && pass === AUTH.manager.pass) role = 'manager';
-  else if(email === AUTH.trade.email && pass === AUTH.trade.pass) role = 'trade';
-  else if(pass === AUTH.sales.pass) role = 'sales';
-
-  if(!role){
-    err.textContent = '❌ Email hoặc mật khẩu không đúng';
-    err.style.display = 'block';
-    setTimeout(()=>err.style.display='none', 3000);
-    return;
-  }
-  CURRENT_ROLE = role;
-  sessionStorage.setItem('dgm_auth', role);
-  showApp(role);
+  if(!pass){ _loginErr(staff ? '❌ Nhập mã PIN' : '❌ Nhập mật khẩu'); return; }
+  if(!staff && !email){ _loginErr('❌ Nhân viên: chọn tên của mình. Manager / Trade: nhập email.'); return; }
+  const body = staff
+    ? { auth:'pinLogin', scope:'dash', name: staff, pin: pass.trim(), device: _dashDeviceId(), dtype: _dashDeviceType(), info: _dashDeviceInfo() }
+    : { auth:'dashLogin', email: email, pass: pass };
+  _dashLoginBusy = true;
+  fetch(SCRIPT_URL, { method:'POST', redirect:'follow', headers:{'Content-Type':'text/plain'}, body: JSON.stringify(body) })
+  .then(r=>r.json()).then(res=>{
+    _dashLoginBusy = false;
+    if(!res || !res.ok || !res.token){ _loginErr('❌ ' + ((res && res.message) || 'Email hoặc mật khẩu không đúng')); return; }
+    document.getElementById('pwInput').value = '';
+    dgmDash.set({ tk: res.token, role: res.role, exp: res.exp });
+    CURRENT_ROLE = res.role;
+    showApp(res.role);
+  }).catch(()=>{ _dashLoginBusy = false; _loginErr('⚠️ Không kết nối được máy chủ'); });
 }
 
 function showApp(role){
@@ -815,16 +872,8 @@ function showApp(role){
 
   // Badge
   const badge = document.getElementById('userBadge');
-  if(role==='manager'){
-    badge.textContent=AUTH.manager.label;
-    badge.className='login-role-badge role-manager';
-  } else if(role==='trade'){
-    badge.textContent=AUTH.trade.label;
-    badge.className='login-role-badge role-manager';
-  } else {
-    badge.textContent=AUTH.sales.label;
-    badge.className='login-role-badge role-sales';
-  }
+  badge.textContent = ROLE_LABEL[role] || ROLE_LABEL.sales;
+  badge.className = 'login-role-badge ' + (isFullView(role) ? 'role-manager' : 'role-sales');
   // Full view (manager + trade) thấy tất cả tab; sales bị ẩn tab-manager
   document.querySelectorAll('.tab-manager').forEach(t=>t.style.display = isFullView(role) ? '' : 'none');
   initDateFilter();
@@ -832,7 +881,7 @@ function showApp(role){
 }
 
 function doLogout(){
-  sessionStorage.removeItem('dgm_auth');
+  dgmDash.clear();
   CURRENT_ROLE=null; RAW=null;
   document.getElementById('loginScreen').style.display='flex';
   document.getElementById('app').style.display='none';
@@ -841,8 +890,10 @@ function doLogout(){
 }
 
 (function(){
-  const saved = sessionStorage.getItem('dgm_auth');
-  if(saved==='manager'||saved==='trade'||saved==='sales'){ CURRENT_ROLE=saved; showApp(saved); }
+  // v4.6: chỉ vào thẳng khi tab này còn vé đăng nhập hợp lệ (server vẫn kiểm tra lại mọi lệnh gọi)
+  if(window.dgmDash && dgmDash.valid()){ const o = dgmDash.get(); CURRENT_ROLE = o.role; showApp(o.role); }
+  else { try{ dgmDash.clear(); }catch(e){} }
+  _loadLoginStaff();
 })();
 
 // ══════════════════════════════════════════════════════════
@@ -967,6 +1018,9 @@ async function loadData(){
   try{
     const res=await fetch(SCRIPT_URL+'?action=dashboard');
     RAW=await res.json();
+    if(RAW && (RAW.error==='auth_required' || RAW.error==='forbidden')){   // v4.6: vé hết hạn / không đủ quyền
+      const _m = RAW.message || 'Phiên đăng nhập đã hết hạn — vui lòng đăng nhập lại.'; RAW=null; alert('🔒 ' + _m); doLogout(); return;
+    }
     const mt=(RAW.mt_daily||[]).length, gt=(RAW.gt_daily||[]).length;
     const mto=(RAW.mt_other||[]).length, gto=(RAW.gt_other||[]).length, gton=(RAW.gt_opennew||[]).length;
     document.getElementById('lastUpdate').textContent='Cập nhật: '+new Date().toLocaleTimeString('vi-VN')+' | MT:'+mt+'+'+mto+' GT:'+gt+'+'+gto+(gton?'+🏆'+gton:'');
