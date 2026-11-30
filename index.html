@@ -29,7 +29,7 @@
 })();
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>DGM Sales Survey v4.7</title>
+<title>DGM Sales Survey v4.8</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -851,6 +851,8 @@ function renderStaffList() {
 
 // v7: Bấm tên → mở cổng PIN (nếu nhân viên có PIN trong Sheet). Không có PIN → vào thẳng.
 function selectUser(user) {
+  // v8.3: máy này đã có vé đăng nhập còn hạn của đúng người → vào thẳng, không hỏi lại PIN
+  if (window.dgmToken && dgmToken.valid(false) && dgmToken.user() === user.name) { proceedToApp(user, true); return; }
   openPinGate(user);
 }
 
@@ -2607,8 +2609,14 @@ function showSuccess(label, payload, offline) {
       clearInterval(timer);
       state.photos = {};
       state.skuData = {};
-      state.user = null;
-      goTo('scLogin');
+      // v8.3: còn vé đăng nhập của đúng người → quay về màn hình chọn loại khảo sát, không bắt nhập PIN lại
+      if (state.user && window.dgmToken && dgmToken.valid(false) && dgmToken.user() === state.user.name) {
+        try { renderTypeCards(state.user.team); } catch(e){}
+        goTo('scType');
+      } else {
+        state.user = null;
+        goTo('scLogin');
+      }
     }
   }, 1000);
   
