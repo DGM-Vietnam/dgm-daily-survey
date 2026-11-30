@@ -29,7 +29,7 @@
 })();
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>DGM Sales Survey v4.8</title>
+<title>DGM Sales Survey v4.9</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -741,6 +741,30 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
   } catch(e) {}
+
+  // v8.3: TỰ CẬP NHẬT — điện thoại hay giữ bản cũ trong bộ nhớ đệm. Kiểm tra bản mới trên GitHub
+  // mỗi khi mở app (và mỗi 30 phút); có bản mới thì tự tải lại khi đang ở màn hình chọn tên / chọn loại
+  // (không bao giờ tải lại khi đang điền form).
+  (function dgmAutoUpdate(){
+    function cur(){ var m = String(document.title||'').match(/v(\d+(?:\.\d+)*)/); return m ? m[1] : ''; }
+    function check(){
+      if (!navigator.onLine) return;
+      fetch(location.pathname + '?_v=' + Date.now(), { cache: 'no-store' }).then(function(r){ return r.ok ? r.text() : ''; }).then(function(t){
+        var m = String(t||'').match(/<title>[^<]*v(\d+(?:\.\d+)*)<\/title>/i);
+        if (!m || !cur() || m[1] === cur()) return;
+        var tryReload = function(){
+          var sc = document.querySelector('.screen.active');
+          var idle = !sc || sc.id === 'scLogin' || sc.id === 'scType';
+          var pinOpen = (document.getElementById('pinModal')||{}).style && document.getElementById('pinModal').style.display === 'flex';
+          if (idle && !pinOpen && !_dgmSendBusy) { location.replace(location.pathname + '?_r=' + Date.now()); return; }
+          setTimeout(tryReload, 15000);
+        };
+        tryReload();
+      }).catch(function(){});
+    }
+    setTimeout(check, 4000);
+    setInterval(check, 30 * 60 * 1000);
+  })();
 
   // Auto-sync offline queue khi load trang (nếu có mạng)
   if (navigator.onLine && state.scriptUrl) syncOffline();
